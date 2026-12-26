@@ -23,14 +23,14 @@ Security: OWNER COMMANDS ONLY
 git clone https://github.com/USERNAME/maker-bot.git
 cd maker-bot
 npm install
+```
+---
 
-
-## Run 
-
+## Run
 ```bash
 npm start
-
+```
 
 --- 
 
-and scan code or type your number
+and scan Qr code or type your number
