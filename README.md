@@ -20,7 +20,7 @@ Security: OWNER COMMANDS ONLY
 
 
 ```bash
-git clone https://github.com/USERNAME/maker-bot.git
+git clone https://github.com/0xElMaker/maker-bot.git
 cd maker-bot
 npm install
 ```
