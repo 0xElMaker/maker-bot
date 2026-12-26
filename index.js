@@ -2,6 +2,7 @@ import makeWASocket, {
     useMultiFileAuthState,
     DisconnectReason,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     Browsers,
     makeCacheableSignalKeyStore
 } from '@whiskeysockets/baileys';
@@ -139,7 +140,15 @@ async function startBot() {
 
     try {
         const { state, saveCreds } = await useMultiFileAuthState(CONFIG.SESSION);
-        const { version } = await fetchLatestBaileysVersion();
+
+        let version;
+        try {
+            const wa = await fetchLatestWaWebVersion();
+            version = wa.version;
+        } catch {
+            const b = await fetchLatestBaileysVersion();
+            version = b.version;
+        }
 
         const keyStore = makeCacheableSignalKeyStore(
             state.keys,
@@ -153,7 +162,7 @@ async function startBot() {
                 keys: keyStore
             },
             logger: P({ level: 'silent' }),
-            browser: Browsers.macOS('Desktop'),
+            browser: Browsers.ubuntu('Chrome'),
             printQRInTerminal: false,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
@@ -166,12 +175,45 @@ async function startBot() {
         currentSocket = sock;
         sock.ev.on('creds.update', saveCreds);
 
+        let pairingRequested = false;
+
+        async function requestPairingIfNeeded() {
+            if (pairingRequested) return;
+            if (state.creds.registered) return;
+            if (!CONFIG.PAIRING_CODE) return;
+
+            pairingRequested = true;
+
+            const phone = normalizeNumber(
+                await ask('Enter WhatsApp number with country code: ')
+            );
+
+            if (!phone || phone !== CONFIG.OWNER) {
+                log.error('The pairing number does not match CONFIG.OWNER');
+                try { sock.end(undefined); } catch {}
+                return;
+            }
+
+            try {
+                await new Promise(r => setTimeout(r, 1500));
+                const code = await sock.requestPairingCode(phone);
+                log.info('MAKER PAIRING CODE: ' + code);
+                log.sys('WhatsApp > Linked Devices > Link with phone number instead.');
+            } catch (e) {
+                log.error('Pairing request failed: ' + e?.message);
+            }
+        }
+
         sock.ev.on('connection.update', update => {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
-                log.info('SCAN QR CODE:');
-                qrcode.generate(qr, { small: true });
+                if (CONFIG.PAIRING_CODE && !state.creds.registered) {
+                    requestPairingIfNeeded();
+                } else {
+                    log.info('SCAN QR CODE:');
+                    qrcode.generate(qr, { small: true });
+                }
             }
 
             if (connection === 'connecting') {
@@ -242,20 +284,6 @@ async function startBot() {
                 }
             }
         });
-
-        if (!state.creds.registered && CONFIG.PAIRING_CODE) {
-            const phone = normalizeNumber(
-                await ask('Enter WhatsApp number with country code: ')
-            );
-
-            if (!phone || phone !== CONFIG.OWNER) {
-                throw new Error('The pairing number does not match CONFIG.OWNER');
-            }
-
-            const code = await sock.requestPairingCode(phone);
-            log.info('MAKER PAIRING CODE: ' + code);
-            log.sys('WhatsApp > Linked Devices > Link with phone number instead.');
-        }
 
         starting = false;
     } catch (error) {
