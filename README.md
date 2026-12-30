@@ -17,7 +17,7 @@
 - 🔐 **Owner-only admin tools** — sensitive commands stay protected
 - 🌍 **Public commands** — menu, stickers, media tools and fun commands work for everyone
 - 🎨 **Photo & video stickers** — including animated stickers with sound
-- 📥 **Media tools** — convert videos to MP4, extract MP3, and find music previews
+- 📥 **Media tools** — convert videos to MP4, extract MP3, and search songs to download full MP3
 - 🎮 **Fun commands** — coin flip, facts, quotes and rock-paper-scissors
 - 📱 **Clean pairing** — links using your WhatsApp pairing code
 - ⚡ **Reactions** — reacts ⏳ while working and ✅ when done
