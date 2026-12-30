@@ -11,23 +11,12 @@ import {
 const lastResults = new Map();
 
 const MUSIC_MENU =
-`╭─「 🎵 MUSIC MENU 」
-│
-│  🔎 SEARCH & DOWNLOAD
-│   • .music <song name>
-│   • .music 1 - 5
-│
-│  ⚡ HOW IT WORKS
-│   1. Search any song or artist
-│   2. Pick a result from the menu
-│   3. Get the full MP3 file
-│
-│  💡 EXAMPLES
-│   • .music faded alan walker
-│   • .music shape of you
-│   • .music 2
-│
-╰─ MAKER BOT ©`;
+`🎵 MUSIC MENU
+
+• .music <song or artist>
+• .music 1 - 5 — pick from last search
+
+Example: .music faded alan walker`;
 
 function formatDuration(seconds) {
     const total = Number(seconds);
@@ -47,26 +36,50 @@ function safeFileName(title) {
 }
 
 function renderResults(query, results) {
-    let text =
-        `╭─「 🎧 MUSIC FINDER 」\n` +
-        `│\n` +
-        `│  🔍 Query: ${query}\n` +
-        `│\n`;
-
-    results.forEach((item, i) => {
-        text += `│  ${i + 1}. 🎵 ${item.title}\n`;
-        text += `│     👤 ${item.channel || 'Unknown'}\n`;
-        text += `│     ⏱ ${formatDuration(item.duration)}\n`;
-        if (i < results.length - 1) text += `│\n`;
+    const lines = results.map((item, i) => {
+        const duration = formatDuration(item.duration);
+        const channel = item.channel ? ` — ${item.channel}` : '';
+        return `${i + 1}. ${item.title}${channel} (${duration})`;
     });
 
-    text +=
-        `│\n` +
-        `├─ Reply .music 1 - ${results.length} to download another.\n` +
-        `│  Downloading #1 automatically...\n` +
-        `╰─ © MAKER`;
+    return (
+        `🎧 MUSIC SEARCH\n` +
+        `🔍 ${query}\n\n` +
+        lines.join('\n') +
+        `\n\nReply .music 1 - ${results.length} to download`
+    );
+}
 
-    return text;
+function pickResults(entries) {
+    const picked = [];
+    const seen = new Set();
+
+    for (const entry of entries) {
+        if (!entry?.id || !entry?.title) continue;
+
+        const duration = Number(entry.duration) || 0;
+        if (duration > 0 && (duration < 20 || duration > 1800)) continue;
+        if (/#shorts?\b/i.test(entry.title)) continue;
+
+        const key = entry.title
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        picked.push({
+            id: entry.id,
+            title: entry.title,
+            channel: entry.channel || entry.uploader || 'Unknown',
+            duration,
+            url: entry.url || `https://www.youtube.com/watch?v=${entry.id}`
+        });
+
+        if (picked.length === 5) break;
+    }
+
+    return picked;
 }
 
 async function searchMusic(query) {
@@ -76,24 +89,17 @@ async function searchMusic(query) {
             '--no-warnings',
             '--flat-playlist',
             '--dump-single-json',
-            `ytsearch5:${query}`
+            `ytsearch10:${query}`
         ],
         {
             timeout: 60000,
-            maxBuffer: 20 * 1024 * 1024
+            maxBuffer: 25 * 1024 * 1024
         }
     );
 
     const data = JSON.parse(stdout);
     const entries = Array.isArray(data.entries) ? data.entries : [];
-
-    return entries.filter(e => e && e.id).slice(0, 5).map(e => ({
-        id: e.id,
-        title: e.title || 'Unknown title',
-        channel: e.channel || e.uploader || 'Unknown',
-        duration: e.duration,
-        url: e.url || `https://www.youtube.com/watch?v=${e.id}`
-    }));
+    return pickResults(entries);
 }
 
 async function downloadAndSend(sock, jid, item) {
@@ -116,18 +122,9 @@ async function downloadAndSend(sock, jid, item) {
         const mp3 = await fs.readFile(mp3Path);
 
         await sock.sendMessage(jid, {
-            document: mp3,
+            audio: mp3,
             mimetype: 'audio/mpeg',
-            fileName: safeFileName(item.title),
-            caption:
-                `╭─「 🎵 DOWNLOAD COMPLETE 」\n` +
-                `│\n` +
-                `│  🎵 ${item.title}\n` +
-                `│  👤 ${item.channel || 'Unknown'}\n` +
-                `│  ⏱ ${formatDuration(item.duration)}\n` +
-                `│  📁 MP3 • Full Audio\n` +
-                `│\n` +
-                `╰─ MAKER BOT ©`
+            fileName: safeFileName(item.title)
         });
     });
 }
@@ -153,20 +150,20 @@ export default {
 
             if (!pick) {
                 await sock.sendMessage(jid, {
-                    text: `MAKER BOT: Choose a number between 1 and ${cached.length}.`
+                    text: `Choose a number between 1 and ${cached.length}.`
                 });
                 return;
             }
 
             try {
                 await sock.sendMessage(jid, {
-                    text: `MAKER BOT: Downloading "${pick.title}" in full MP3...`
+                    text: `⬇️ Downloading ${pick.title}...`
                 });
                 await downloadAndSend(sock, jid, pick);
             } catch (error) {
                 log.error('.music download failed: ' + (error?.message || error));
                 await sock.sendMessage(jid, {
-                    text: 'MAKER BOT: Failed to download that song. Try another result.'
+                    text: 'Failed to download that song. Try another result.'
                 });
             }
             return;
@@ -177,7 +174,7 @@ export default {
 
             if (!results.length) {
                 await sock.sendMessage(jid, {
-                    text: `MAKER BOT: No music found for "${query}".`
+                    text: `No music found for "${query}".`
                 });
                 return;
             }
@@ -190,13 +187,13 @@ export default {
             } catch (error) {
                 log.error('.music auto-download failed: ' + (error?.message || error));
                 await sock.sendMessage(jid, {
-                    text: 'MAKER BOT: Search worked, but the MP3 download failed. Pick another result with .music 2'
+                    text: 'Search worked, but MP3 download failed. Try .music 2'
                 });
             }
         } catch (error) {
             log.error('.music failed: ' + (error?.message || error));
             await sock.sendMessage(jid, {
-                text: 'MAKER BOT: Music search failed. Try again with a different song name.'
+                text: 'Music search failed. Try a different song name.'
             });
         }
     }
