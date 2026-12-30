@@ -5,7 +5,6 @@ import { GROUP_NAME, GROUP_BIO } from './down.js';
 
 export default {
     name: 'group',
-    description: 'Rename group to "#By the leader Maker" and set bio to "leader"',
     groupOnly: true,
 
     async run(sock, msg, args) {
@@ -18,7 +17,6 @@ export default {
             return;
         }
 
-        // الاسم الافتراضي موحّد مع .down
         const newName = args.join(' ').trim() || GROUP_NAME;
 
         try {

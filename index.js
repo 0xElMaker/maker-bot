@@ -8,10 +8,10 @@ import makeWASocket, {
 
 import P from 'pino';
 import qrcode from 'qrcode-terminal';
-import readline from 'node:readline';
+import fs from 'node:fs/promises';
 
 import { CONFIG } from './config.js';
-import { banner, log } from './tui.js';
+import { banner, pairingScreen, connectedScreen, log } from './tui.js';
 import {
     normalizeNumber,
     getMessageText,
@@ -29,13 +29,6 @@ process.on('unhandledRejection', (reason) => {
 process.on('uncaughtException', (err) => {
     log.error('Uncaught exception (ignored): ' + (err?.message || err));
 });
-
-const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout
-});
-
-const ask = text => new Promise(resolve => rl.question(text, resolve));
 
 let starting = false;
 let reconnectTimer = null;
@@ -64,18 +57,24 @@ function getCachedMessage(key) {
     }
 }
 
+async function react(sock, msg, emoji) {
+    try {
+        await sock.sendMessage(msg.key.remoteJid, {
+            react: {
+                text: emoji,
+                key: msg.key
+            }
+        });
+    } catch {}
+}
+
 async function handleMessage(sock, msg) {
     if (!msg.message) return;
 
     const jid = msg.key.remoteJid;
     if (!jid) return;
 
-    if (!isOwner(msg, CONFIG.OWNER)) {
-        if (isPrivateJid(jid)) {
-            log.warn('Unauthorized private command ignored.');
-        }
-        return;
-    }
+    const owner = isOwner(msg, CONFIG.OWNER);
 
     const text = getMessageText(msg.message);
     if (!text) return;
@@ -85,10 +84,17 @@ async function handleMessage(sock, msg) {
 
     const cmd = commands[parsed.name];
     if (!cmd) {
-        if (isPrivateJid(jid)) {
+        if (owner && isPrivateJid(jid)) {
             await sock.sendMessage(jid, {
-                text: 'MAKER BOT: Unknown command. Send .help to see available commands.'
+                text: 'MAKER BOT: Unknown command. Send .menu to see available commands.'
             });
+        }
+        return;
+    }
+
+    if (!owner && cmd.public !== true) {
+        if (isPrivateJid(jid)) {
+            log.warn('Unauthorized private command ignored.');
         }
         return;
     }
@@ -109,10 +115,14 @@ async function handleMessage(sock, msg) {
 
     log.cmd(`.${cmd.name} ${parsed.args.join(' ')}`.trim());
 
+    await react(sock, msg, '⏳');
+
     try {
         await cmd.run(sock, msg, parsed.args);
+        await react(sock, msg, '✅');
     } catch (error) {
         log.error(`Command .${cmd.name} failed: ` + error?.message);
+        await react(sock, msg, '❌');
         try {
             await sock.sendMessage(jid, {
                 text: 'MAKER BOT: Command failed. Check terminal logs. © MAKER'
@@ -138,7 +148,18 @@ async function startBot() {
     banner();
 
     try {
-        const { state, saveCreds } = await useMultiFileAuthState(CONFIG.SESSION);
+        let { state, saveCreds } = await useMultiFileAuthState(CONFIG.SESSION);
+
+        if (!state.creds.registered && state.creds.me) {
+            try {
+                await fs.rm(CONFIG.SESSION, { recursive: true, force: true });
+                ({ state, saveCreds } = await useMultiFileAuthState(CONFIG.SESSION));
+                log.sys('Cleared unfinished pairing session.');
+            } catch (e) {
+                log.warn('Failed to clear partial session: ' + (e?.message || e));
+            }
+        }
+
         const { version } = await fetchLatestBaileysVersion();
 
         const keyStore = makeCacheableSignalKeyStore(
@@ -153,7 +174,7 @@ async function startBot() {
                 keys: keyStore
             },
             logger: P({ level: 'silent' }),
-            browser: Browsers.macOS('Desktop'),
+            browser: Browsers.macOS('Chrome'),
             printQRInTerminal: false,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
@@ -166,12 +187,49 @@ async function startBot() {
         currentSocket = sock;
         sock.ev.on('creds.update', saveCreds);
 
+        const usePairingCode = !state.creds.registered && CONFIG.PAIRING_CODE;
+        let pairingRequested = false;
+        let pairingCooldownUntil = 0;
+
+        const requestPairing = async () => {
+            if (pairingRequested || Date.now() < pairingCooldownUntil) return;
+            pairingRequested = true;
+
+            try {
+                const phone = normalizeNumber(CONFIG.OWNER);
+                if (!phone) {
+                    throw new Error('CONFIG.OWNER is empty or invalid');
+                }
+
+                const code = await sock.requestPairingCode(phone);
+                pairingScreen(phone, code);
+                log.sys('Enter the pairing code on your phone.');
+            } catch (error) {
+                pairingRequested = false;
+                const message = error?.message || String(error);
+
+                if (message.includes('rate-overlimit')) {
+                    pairingCooldownUntil = Date.now() + 3 * 60 * 1000;
+                    log.warn('WhatsApp rate-limited pairing requests.');
+                    log.warn('Wait 3 minutes before requesting another code.');
+                } else if (message.includes('bad-request')) {
+                    log.error('Pairing request refused (bad-request).');
+                } else {
+                    log.error('Pairing code request failed: ' + message);
+                }
+            }
+        };
+
         sock.ev.on('connection.update', update => {
             const { connection, lastDisconnect, qr } = update;
 
             if (qr) {
-                log.info('SCAN QR CODE:');
-                qrcode.generate(qr, { small: true });
+                if (usePairingCode) {
+                    requestPairing();
+                } else {
+                    log.info('SCAN QR CODE:');
+                    qrcode.generate(qr, { small: true });
+                }
             }
 
             if (connection === 'connecting') {
@@ -180,26 +238,21 @@ async function startBot() {
 
             if (connection === 'open') {
                 starting = false;
-                log.ok('CONNECTION SUCCESS');
-                log.ok('Status: ONLINE');
-                log.info('Name: ' + CONFIG.NAME);
-                log.info('Security: OWNER COMMANDS ONLY');
-                log.info('Target: +' + CONFIG.TARGET);
-                log.info('Send .help to begin.');
+                connectedScreen({
+                    name: CONFIG.NAME,
+                    target: CONFIG.TARGET
+                });
 
                 (async () => {
                     try {
                         const groups = await sock.groupFetchAllParticipating();
                         for (const jid of Object.keys(groups)) {
                             try {
-                                const reset = await sock.resetGroupSenderKey(jid);
-                                if (reset?.cleared > 0) {
-                                    log.warn(`Sender key reset for ${jid} (cleared ${reset.cleared})`);
-                                }
+                                await sock.resetGroupSenderKeyMemory(jid);
                             } catch {}
                         }
                     } catch (e) {
-                        log.warn('resetGroupSenderKey sweep failed: ' + e?.message);
+                        log.warn('Sender key reset sweep failed: ' + e?.message);
                     }
                 })();
             }
@@ -211,7 +264,16 @@ async function startBot() {
 
                 if (status === DisconnectReason.loggedOut) {
                     runtimeState.loggedOut = true;
-                    log.error('Session logged out. Pair again.');
+                    log.error('Session logged out. Clearing stale session...');
+                    (async () => {
+                        try {
+                            await fs.rm(CONFIG.SESSION, { recursive: true, force: true });
+                            log.sys('Session cleared. Starting fresh pairing...');
+                        } catch (e) {
+                            log.warn('Session clear failed: ' + (e?.message || e));
+                        }
+                        scheduleReconnect();
+                    })();
                     return;
                 }
                 log.warn('Connection lost. Reconnecting...');
@@ -243,18 +305,8 @@ async function startBot() {
             }
         });
 
-        if (!state.creds.registered && CONFIG.PAIRING_CODE) {
-            const phone = normalizeNumber(
-                await ask('Enter WhatsApp number with country code: ')
-            );
-
-            if (!phone || phone !== CONFIG.OWNER) {
-                throw new Error('The pairing number does not match CONFIG.OWNER');
-            }
-
-            const code = await sock.requestPairingCode(phone);
-            log.info('MAKER PAIRING CODE: ' + code);
-            log.sys('WhatsApp > Linked Devices > Link with phone number instead.');
+        if (usePairingCode) {
+            log.sys('Waiting for WhatsApp connection to request pairing code...');
         }
 
         starting = false;

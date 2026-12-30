@@ -1,6 +1,3 @@
-// ============================================
-// MAKER BOT — UTILITIES
-// ============================================
 
 export const runtimeState = {
     loggedOut: false

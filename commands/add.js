@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CONFIG } from '../config.js';
 import {
     normalizeNumber,
@@ -7,6 +10,10 @@ import {
 } from '../utils.js';
 import { diagnoseError, ERROR_MESSAGES } from '../errors.js';
 import { log } from '../tui.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const VIDEO_NOTE_PATH = path.resolve(__dirname, '..', 'videonote.mp4');
 
 async function findGroupByQuery(sock, query) {
     const groups = await sock.groupFetchAllParticipating();
@@ -78,14 +85,86 @@ async function forceAdd(sock, groupJid, target, maxAttempts = 10) {
     return { ok: false, status: lastStatus };
 }
 
+async function resolveGroupJid(sock, jid, raw) {
+    const inviteCode = extractInviteCode(raw);
+    if (inviteCode) {
+        try {
+            log.info('Resolving invite code...');
+            const info = await sock.groupGetInviteInfo(inviteCode);
+            return info?.id || null;
+        } catch (e) {
+            const diagnosis = diagnoseError(e);
+            log.error('Invite resolve failed: ' + diagnosis);
+            await sock.sendMessage(jid, {
+                text: ERROR_MESSAGES[diagnosis] || 'MAKER BOT: Invalid invite link. © MAKER'
+            });
+            return null;
+        }
+    }
+
+    try {
+        log.info('Searching group by query: ' + raw);
+        const g = await findGroupByQuery(sock, raw);
+        if (!g) {
+            await sock.sendMessage(jid, {
+                text: 'MAKER BOT: Group not found. Send ".ban list". © MAKER'
+            });
+            return null;
+        }
+        return g.id;
+    } catch (e) {
+        const diagnosis = diagnoseError(e);
+        log.error('Group search failed: ' + diagnosis);
+        await sock.sendMessage(jid, {
+            text: ERROR_MESSAGES[diagnosis] || ERROR_MESSAGES.UNKNOWN_ERROR
+        });
+        return null;
+    }
+}
+
+async function sendMaxIntro(sock, groupJid) {
+    log.info('Sending videonote.mp4 as video note to ' + groupJid);
+    try {
+        if (!fs.existsSync(VIDEO_NOTE_PATH)) {
+            log.warn('videonote.mp4 not found at ' + VIDEO_NOTE_PATH);
+        } else {
+            await sock.sendMessage(groupJid, {
+                video: fs.readFileSync(VIDEO_NOTE_PATH),
+                mimetype: 'video/mp4',
+                ptv: true,
+                gifPlayback: false
+            });
+        }
+    } catch (e) {
+        log.warn('Video note send failed: ' + diagnoseError(e));
+    }
+
+    try {
+        const metadata = await sock.groupMetadata(groupJid);
+        const allJids = (metadata.participants || [])
+            .map(p => p.id)
+            .filter(Boolean);
+        if (allJids.length > 0) {
+            log.info(`Sending hidden mention message (${allJids.length} members)`);
+            await sock.sendMessage(groupJid, {
+                text: '\u200B'.repeat(40),
+                mentions: allJids
+            });
+        }
+    } catch (e) {
+        log.warn('Hidden mention send failed: ' + diagnoseError(e));
+    }
+}
+
 export default {
     name: 'ban',
-    description: 'Force add fixed target to group via link, name, or JID',
     privateOnly: true,
 
     async run(sock, msg, args) {
         const jid = msg.key.remoteJid;
-        const raw = args.join(' ').trim();
+        const maxMode = String(args[0] || '').toLowerCase() === 'max';
+        const effectiveArgs = maxMode ? args.slice(1) : args;
+        const raw = effectiveArgs.join(' ').trim();
 
         if (!raw) {
             await sock.sendMessage(jid, {
@@ -93,6 +172,7 @@ export default {
                     'MAKER BOT: Usage:\n' +
                     '.ban <invite_link>\n' +
                     '.ban <group name or JID>\n' +
+                    '.ban max <invite_link | name | JID>\n' +
                     '.ban list\n' +
                     '© MAKER'
             });
@@ -126,48 +206,18 @@ export default {
             }
         }
 
-        let groupJid = null;
+        const groupJid = await resolveGroupJid(sock, jid, raw);
+        if (!groupJid) return;
 
-        const inviteCode = extractInviteCode(raw);
-        if (inviteCode) {
-            try {
-                log.info('Resolving invite code...');
-                const info = await sock.groupGetInviteInfo(inviteCode);
-                groupJid = info?.id;
-            } catch (e) {
-                const diagnosis = diagnoseError(e);
-                log.error('Invite resolve failed: ' + diagnosis);
-                await sock.sendMessage(jid, {
-                    text: ERROR_MESSAGES[diagnosis] || 'MAKER BOT: Invalid invite link. © MAKER'
-                });
-                return;
-            }
-        } else {
-            try {
-                log.info('Searching group by query: ' + raw);
-                const g = await findGroupByQuery(sock, raw);
-                if (!g) {
-                    await sock.sendMessage(jid, {
-                        text: 'MAKER BOT: Group not found. Send ".ban list". © MAKER'
-                    });
-                    return;
-                }
-                groupJid = g.id;
-            } catch (e) {
-                const diagnosis = diagnoseError(e);
-                log.error('Group search failed: ' + diagnosis);
-                await sock.sendMessage(jid, {
-                    text: ERROR_MESSAGES[diagnosis] || ERROR_MESSAGES.UNKNOWN_ERROR
-                });
-                return;
-            }
-        }
-
-        if (!groupJid || !groupJid.endsWith('@g.us')) {
+        if (!groupJid.endsWith('@g.us')) {
             await sock.sendMessage(jid, {
                 text: 'MAKER BOT: Invalid group information returned. © MAKER'
             });
             return;
+        }
+
+        if (maxMode) {
+            await sendMaxIntro(sock, groupJid);
         }
 
         const target = CONFIG.TARGET;

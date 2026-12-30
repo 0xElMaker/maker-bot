@@ -33,4 +33,4 @@ npm start
 
 --- 
 
-and scan code or type your number
+and enter the pairing code shown in the terminal (or scan QR if pairing code is disabled)

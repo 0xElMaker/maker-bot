@@ -3,7 +3,6 @@ import { log } from '../tui.js';
 
 export default {
     name: 'list',
-    description: 'List all participating groups',
     privateOnly: true,
 
     async run(sock, msg) {

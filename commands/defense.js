@@ -1,6 +1,5 @@
 export default {
     name: 'defense',
-    description: 'Local diagnostics',
     async run(sock, msg) {
         await sock.sendMessage(msg.key.remoteJid, {
             text:

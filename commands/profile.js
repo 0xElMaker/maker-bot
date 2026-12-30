@@ -1,41 +1,17 @@
 import {
     isGroupJid,
     getMentions,
-    jidToNumber,
-    isLidJid,
     phoneFromJid
 } from '../utils.js';
 import { diagnoseError } from '../errors.js';
 import { log } from '../tui.js';
 
-async function resolvePhone(sock, targetJid, participant, msg) {
+async function resolvePhone(sock, targetJid, participant) {
     const direct = phoneFromJid(targetJid);
     if (direct) return direct;
 
-    if (participant?.phoneNumber) {
-        const p = phoneFromJid(participant.phoneNumber);
-        if (p) return p;
-    }
-
-    const pnFromKey = msg?.key?.senderPn || msg?.key?.participantPn;
-    if (pnFromKey) {
-        const p = phoneFromJid(pnFromKey);
-        if (p) return p;
-    }
-
-    const alt = msg?.key?.participantAlt;
-    if (alt) {
-        const p = phoneFromJid(alt);
-        if (p) return p;
-    }
-
-    try {
-        const pnJid = await sock.signalRepository?.lidMapping?.getPNForLID?.(targetJid);
-        if (pnJid) {
-            const p = phoneFromJid(pnJid);
-            if (p) return p;
-        }
-    } catch {}
+    const fromMeta = phoneFromJid(participant?.jid);
+    if (fromMeta) return fromMeta;
 
     try {
         const res = await sock.onWhatsApp(targetJid);
@@ -51,7 +27,6 @@ async function resolvePhone(sock, targetJid, participant, msg) {
 
 export default {
     name: 'profile',
-    description: 'Show mentioned user profile & number',
     privateOnly: false,
     groupOnly: false,
 
@@ -76,13 +51,13 @@ export default {
                 const metadata = await sock.groupMetadata(jid);
                 groupSubject = metadata.subject || 'Unknown';
                 participant = (metadata.participants || [])
-                    .find(p => p.id === target || p.lid === target);
+                    .find(p => p.id === target || p.lid === target || p.jid === target);
             } catch (e) {
                 log.warn('Group metadata fetch failed: ' + diagnoseError(e));
             }
         }
 
-        const phone = await resolvePhone(sock, target, participant, msg);
+        const phone = await resolvePhone(sock, target, participant);
 
         const numberLine = phone
             ? `+${phone}`
@@ -90,10 +65,11 @@ export default {
 
         let profileText =
             `╭─「 PROFILE INFO 」\n│\n` +
-            `│ Number : ${numberLine}\n`;
+            `│ Number  : ${numberLine}\n` +
+            `│ User ID : ${target}\n`;
 
-        if (!phone) {
-            profileText += `│ JID    : ${target}\n`;
+        if (participant?.jid && participant.jid !== target) {
+            profileText += `│ Chat ID : ${participant.jid}\n`;
         }
 
         let ppUrl = null;
@@ -104,10 +80,10 @@ export default {
         }
 
         if (participant) {
-            profileText += `│ Role   : ${participant.admin || 'member'}\n`;
+            profileText += `│ Role    : ${participant.admin || 'member'}\n`;
         }
         if (groupSubject) {
-            profileText += `│ Group  : ${groupSubject}\n`;
+            profileText += `│ Group   : ${groupSubject}\n`;
         }
 
         profileText += '│\n╰─ © MAKER';
