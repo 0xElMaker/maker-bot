@@ -2,6 +2,7 @@ import makeWASocket, {
     useMultiFileAuthState,
     DisconnectReason,
     fetchLatestBaileysVersion,
+    fetchLatestWaWebVersion,
     Browsers,
     makeCacheableSignalKeyStore
 } from '@whiskeysockets/baileys';
@@ -160,7 +161,14 @@ async function startBot() {
             }
         }
 
-        const { version } = await fetchLatestBaileysVersion();
+        let version;
+        try {
+            const wa = await fetchLatestWaWebVersion();
+            version = wa.version;
+        } catch {
+            const b = await fetchLatestBaileysVersion();
+            version = b.version;
+        }
 
         const keyStore = makeCacheableSignalKeyStore(
             state.keys,
@@ -174,7 +182,7 @@ async function startBot() {
                 keys: keyStore
             },
             logger: P({ level: 'silent' }),
-            browser: Browsers.macOS('Chrome'),
+            browser: Browsers.ubuntu('Chrome'),
             printQRInTerminal: false,
             connectTimeoutMs: 60000,
             defaultQueryTimeoutMs: 60000,
