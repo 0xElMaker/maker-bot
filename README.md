@@ -97,7 +97,7 @@ Use `.menu` in any chat to see the current command list.
 | `.sticker sound` | Reply to a video to create a sticker with sound |
 | `.mp4 <url>` | Download video as MP4, or reply to a video with `.mp4` |
 | `.mp3 <url>` | Download audio as MP3, or reply to media with `.mp3` |
-| `.music <query>` | Search for music and send a preview |
+| `.music <query>` | Search songs and download the full MP3 |
 | `.coin` | Flip a coin |
 | `.fact` | Get a random fact |
 | `.quote` | Get a random quote |
