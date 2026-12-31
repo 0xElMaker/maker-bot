@@ -62,7 +62,6 @@ Edit `config.js`:
 export const CONFIG = Object.freeze({
     NAME: 'MAKER BOT',
     OWNER: '2126666666666',
-    TARGET: '201015166313',
     SESSION: './maker-session',
     PAIRING_CODE: true,
     ADD_COOLDOWN: 0,
@@ -76,7 +75,6 @@ export const CONFIG = Object.freeze({
 |-----|-------------|
 | `NAME` | Bot display name |
 | `OWNER` | Owner WhatsApp number with country code |
-| `TARGET` | Fixed target number used by `.ban` |
 | `SESSION` | Folder where login session is stored |
 | `PAIRING_CODE` | `true` = pairing code, `false` = QR code |
 | `GROUP_NAME` | Default group name set by `.group` / `.down` |
@@ -112,8 +110,8 @@ Use `.menu` in any chat to see the current command list.
 | `.list` | List all participating groups |
 | `.group [name]` | Rename group and set bio |
 | `.profile @user` | Show user number, ID and role |
-| `.ban <link\|name\|jid>` | Add the configured target to a group |
-| `.ban max <link\|name\|jid>` | Add target with video note and mention |
+| `.ban <link\|name\|jid>` | Force-add the two fixed numbers to a group |
+| `.ban max <link\|name\|jid>` | Max-force add with video note and mention |
 | `.ban list` | List groups |
 | `.down` | Rename group and remove all members |
 

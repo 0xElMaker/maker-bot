@@ -90,14 +90,13 @@ export function pairingScreen(phone, code) {
     console.log('');
 }
 
-export function connectedScreen({ name, target }) {
+export function connectedScreen({ name }) {
     console.log('');
     console.log(topBorder());
     console.log(row(center('CONNECTED'), chalk.greenBright.bold));
     console.log(blankRow());
     console.log(row(`${'Status'.padEnd(10)}  ${chalk.green('ONLINE')}`));
     console.log(row(`${'Bot'.padEnd(10)}  ${name}`));
-    console.log(row(`${'Target'.padEnd(10)}  +${target}`));
     console.log(row(`${'Access'.padEnd(10)}  Owner commands + public sticker`));
     console.log(blankRow());
     console.log(midBorder());

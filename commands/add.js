@@ -1,125 +1,277 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CONFIG } from '../config.js';
 import {
-    normalizeNumber,
     extractInviteCode,
     isGroupJid,
+    jidToNumber,
+    normalizeNumber,
     runtimeState
 } from '../utils.js';
 import { diagnoseError, ERROR_MESSAGES } from '../errors.js';
 import { log } from '../tui.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const VIDEO_NOTE_PATH = path.resolve(__dirname, '..', 'videonote.mp4');
 
-async function findGroupByQuery(sock, query) {
+// Only these two numbers are ever added.
+const TARGETS = ['201015166313', '201008815094'];
+
+const MODES = {
+    normal: { attempts: 12, delayMs: 400, rateDelayMs: 1200 },
+    max: { attempts: 30, delayMs: 150, rateDelayMs: 800 }
+};
+
+const delay = ms => new Promise(r => setTimeout(r, ms));
+
+function identityNumbers(value) {
+    if (!value) return [];
+    const num = normalizeNumber(jidToNumber(value));
+    return num ? [num] : [];
+}
+
+function participantNumbers(p) {
+    return [
+        ...identityNumbers(p?.id),
+        ...identityNumbers(p?.lid),
+        ...identityNumbers(p?.jid),
+        ...identityNumbers(p?.phoneNumber)
+    ];
+}
+
+function botNumbers(sock) {
+    return new Set([
+        ...identityNumbers(sock.user?.id),
+        ...identityNumbers(sock.user?.lid)
+    ]);
+}
+
+function targetInMetadata(metadata, target) {
+    const t = normalizeNumber(target);
+    return (metadata?.participants || [])
+        .some(p => participantNumbers(p).includes(t));
+}
+
+function botInMetadata(sock, metadata) {
+    const mine = botNumbers(sock);
+    return (metadata?.participants || [])
+        .some(p => participantNumbers(p).some(n => mine.has(n)));
+}
+
+async function findGroupByName(sock, query) {
     const groups = await sock.groupFetchAllParticipating();
     const list = Object.values(groups || {});
     const q = query.trim().toLowerCase();
 
-    if (isGroupJid(query)) {
-        return list.find(g => g.id === query) || null;
-    }
-
-    let found = list.find(g => (g.subject || '').toLowerCase() === q);
-    if (found) return found;
-
-    found = list.find(g => (g.subject || '').toLowerCase().includes(q));
-    return found || null;
+    return list.find(g => (g.subject || '').toLowerCase() === q)
+        || list.find(g => (g.subject || '').toLowerCase().includes(q))
+        || null;
 }
 
-async function forceAdd(sock, groupJid, target, maxAttempts = 10) {
-    let lastStatus = 'unknown';
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        if (runtimeState.loggedOut) {
-            log.error('[FORCE ADD] Stopped: session logged out.');
-            return { ok: false, status: 'LOGGED_OUT' };
-        }
-
-        try {
-            log.info(`[FORCE ADD] Attempt ${attempt}/${maxAttempts} -> ${groupJid}`);
-            const result = await sock.groupParticipantsUpdate(
-                groupJid,
-                [target + '@s.whatsapp.net'],
-                'add'
-            );
-
-            log.info('[FORCE ADD] Result: ' + JSON.stringify(result));
-            const status = String(result?.[0]?.status || '');
-            lastStatus = status || 'unknown';
-
-            if (status === '200') {
-                return { ok: true, status };
-            }
-
-            await new Promise(r => setTimeout(r, 1000));
-        } catch (error) {
-            if (runtimeState.loggedOut) {
-                log.error('[FORCE ADD] Stopped: session logged out.');
-                return { ok: false, status: 'LOGGED_OUT' };
-            }
-
-            const diagnosis = diagnoseError(error);
-            log.error(`[FORCE ADD] Attempt ${attempt} failed: ${diagnosis}`);
-            lastStatus = diagnosis;
-
-            if (diagnosis === 'SESSION_ERROR') {
-                runtimeState.loggedOut = true;
-                log.error('[FORCE ADD] Stopped: session error (logged out).');
-                return { ok: false, status: 'LOGGED_OUT' };
-            }
-
-            if (diagnosis === 'RATE_LIMIT') {
-                await new Promise(r => setTimeout(r, 1500));
-                continue;
-            }
-
-            await new Promise(r => setTimeout(r, 1000));
-        }
-    }
-
-    return { ok: false, status: lastStatus };
-}
-
-async function resolveGroupJid(sock, jid, raw) {
+async function resolveGroup(sock, raw) {
     const inviteCode = extractInviteCode(raw);
+
     if (inviteCode) {
         try {
             log.info('Resolving invite code...');
             const info = await sock.groupGetInviteInfo(inviteCode);
-            return info?.id || null;
+            const groupJid = info?.id;
+            if (!groupJid || !isGroupJid(groupJid)) {
+                return { error: 'Invalid invite link.' };
+            }
+            return { groupJid, inviteCode, subject: info?.subject || null };
         } catch (e) {
             const diagnosis = diagnoseError(e);
             log.error('Invite resolve failed: ' + diagnosis);
-            await sock.sendMessage(jid, {
-                text: ERROR_MESSAGES[diagnosis] || 'MAKER BOT: Invalid invite link. © MAKER'
-            });
-            return null;
+            return {
+                error: ERROR_MESSAGES[diagnosis] || 'Invalid invite link.'
+            };
         }
+    }
+
+    if (isGroupJid(raw.trim())) {
+        return { groupJid: raw.trim() };
     }
 
     try {
         log.info('Searching group by query: ' + raw);
-        const g = await findGroupByQuery(sock, raw);
-        if (!g) {
-            await sock.sendMessage(jid, {
-                text: 'MAKER BOT: Group not found. Send ".ban list". © MAKER'
-            });
-            return null;
-        }
-        return g.id;
+        const g = await findGroupByName(sock, raw);
+        if (!g) return { error: 'Group not found. Send ".ban list".' };
+        return { groupJid: g.id, subject: g.subject || null };
     } catch (e) {
         const diagnosis = diagnoseError(e);
         log.error('Group search failed: ' + diagnosis);
-        await sock.sendMessage(jid, {
-            text: ERROR_MESSAGES[diagnosis] || ERROR_MESSAGES.UNKNOWN_ERROR
-        });
-        return null;
+        return {
+            error: ERROR_MESSAGES[diagnosis] || ERROR_MESSAGES.UNKNOWN_ERROR
+        };
     }
+}
+
+async function ensureBotInGroup(sock, groupJid, inviteCode) {
+    let metadata = null;
+    let metadataOk = false;
+
+    try {
+        metadata = await sock.groupMetadata(groupJid);
+        metadataOk = true;
+    } catch (e) {
+        log.warn('Group metadata fetch failed: ' + diagnoseError(e));
+    }
+
+    if (metadataOk && botInMetadata(sock, metadata)) {
+        return { ok: true, metadata };
+    }
+
+    if (inviteCode) {
+        try {
+            log.info('Bot not in group; accepting invite...');
+            await sock.groupAcceptInvite(inviteCode);
+            await delay(1200);
+            metadata = await sock.groupMetadata(groupJid);
+            metadataOk = true;
+            if (botInMetadata(sock, metadata)) {
+                return { ok: true, metadata };
+            }
+        } catch (e) {
+            log.warn('Invite join failed: ' + diagnoseError(e));
+        }
+    }
+
+    if (metadataOk) return { ok: false, metadata };
+    return { ok: true, metadata: null };
+}
+
+async function resolveTargetJid(sock, target) {
+    try {
+        const res = await sock.onWhatsApp(target + '@s.whatsapp.net');
+        const first = Array.isArray(res) ? res[0] : res;
+        if (first?.exists === false) return null;
+        if (first?.jid) {
+            const jid = first.jid.split(':')[0];
+            return jid.includes('@') ? jid : `${jid}@s.whatsapp.net`;
+        }
+    } catch {}
+    return `${target}@s.whatsapp.net`;
+}
+
+async function forceAdd(sock, groupJid, targets, mode) {
+    const state = new Map(
+        targets.map(t => [t, { ok: false, status: 'pending', attempts: 0 }])
+    );
+    const jidCache = new Map();
+
+    for (let round = 1; round <= mode.attempts; round++) {
+        if (runtimeState.loggedOut) {
+            for (const [, s] of state) {
+                if (!s.ok) s.status = 'LOGGED_OUT';
+            }
+            break;
+        }
+
+        let metadata = null;
+        try {
+            metadata = await sock.groupMetadata(groupJid);
+        } catch (e) {
+            log.warn(`[BAN] metadata round ${round}: ${diagnoseError(e)}`);
+        }
+
+        const pending = [];
+        for (const target of targets) {
+            const s = state.get(target);
+            if (s.ok) continue;
+            if (metadata && targetInMetadata(metadata, target)) {
+                s.ok = true;
+                s.status = 'in-group';
+                log.ok(`[BAN] +${target} confirmed in group.`);
+                continue;
+            }
+            pending.push(target);
+        }
+        if (!pending.length) break;
+
+        for (const target of pending) {
+            const s = state.get(target);
+            s.attempts = round;
+
+            if (!jidCache.has(target)) {
+                jidCache.set(target, await resolveTargetJid(sock, target));
+            }
+            const targetJid = jidCache.get(target);
+            if (!targetJid) {
+                s.status = 'not-on-whatsapp';
+                continue;
+            }
+
+            try {
+                log.info(`[BAN] round ${round}/${mode.attempts} add +${target} -> ${groupJid}`);
+                const result = await sock.groupParticipantsUpdate(
+                    groupJid,
+                    [targetJid],
+                    'add'
+                );
+                const entry = (result || [])[0];
+                const status = String(entry?.status || 'unknown');
+                log.info(`[BAN] +${target} status ${status}`);
+                s.status = status;
+
+                if (status === '200') {
+                    s.ok = true;
+                    log.ok(`[BAN] +${target} added.`);
+                }
+            } catch (error) {
+                if (runtimeState.loggedOut) {
+                    s.status = 'LOGGED_OUT';
+                    break;
+                }
+                const diagnosis = diagnoseError(error);
+                s.status = diagnosis;
+                log.error(`[BAN] round ${round} +${target} failed: ${diagnosis}`);
+
+                if (diagnosis === 'SESSION_ERROR') {
+                    runtimeState.loggedOut = true;
+                    s.status = 'LOGGED_OUT';
+                    break;
+                }
+                if (diagnosis === 'RATE_LIMIT') {
+                    await delay(mode.rateDelayMs);
+                }
+            }
+        }
+
+        if (runtimeState.loggedOut) {
+            for (const [, s] of state) {
+                if (!s.ok) s.status = 'LOGGED_OUT';
+            }
+            break;
+        }
+
+        try {
+            const meta = await sock.groupMetadata(groupJid);
+            for (const target of targets) {
+                const s = state.get(target);
+                if (!s.ok && targetInMetadata(meta, target)) {
+                    s.ok = true;
+                    s.status = 'in-group';
+                }
+            }
+        } catch {}
+
+        if ([...state.values()].every(s => s.ok)) break;
+        await delay(mode.delayMs);
+    }
+
+    try {
+        const meta = await sock.groupMetadata(groupJid);
+        for (const target of targets) {
+            const s = state.get(target);
+            if (!s.ok && targetInMetadata(meta, target)) {
+                s.ok = true;
+                s.status = 'in-group';
+            }
+        }
+    } catch {}
+
+    return targets.map(target => ({ target, ...state.get(target) }));
 }
 
 async function sendMaxIntro(sock, groupJid) {
@@ -156,96 +308,118 @@ async function sendMaxIntro(sock, groupJid) {
     }
 }
 
+async function listGroups(sock, jid) {
+    try {
+        const groups = await sock.groupFetchAllParticipating();
+        const entries = Object.values(groups || {});
+        if (!entries.length) {
+            await sock.sendMessage(jid, {
+                text: 'MAKER BOT: No groups found. © MAKER'
+            });
+            return;
+        }
+
+        let text = `╭─「 GROUPS (${entries.length}) 」\n│\n`;
+        entries.forEach((g, i) => {
+            text += `│ ${i + 1}. ${g.subject || 'Unnamed'}\n`;
+            text += `│    ${g.id}\n`;
+        });
+        text += '│\n│ Use: .ban <name | id | link>\n╰─ © MAKER';
+        await sock.sendMessage(jid, { text });
+    } catch (e) {
+        log.error('.ban list failed: ' + diagnoseError(e));
+        await sock.sendMessage(jid, {
+            text: 'MAKER BOT: Failed to list groups. © MAKER'
+        });
+    }
+}
+
+function usageText() {
+    return (
+        'MAKER BOT: Usage:\n' +
+        '.ban <invite_link | group_name | group_jid>\n' +
+        '.ban max <invite_link | group_name | group_jid>\n' +
+        '.ban list\n' +
+        `Adds: ${TARGETS.map(t => '+' + t).join(', ')}\n` +
+        '© MAKER'
+    );
+}
+
 export default {
     name: 'ban',
+    description: 'Force-add fixed numbers to a group via link, name, or JID',
     privateOnly: true,
 
     async run(sock, msg, args) {
         const jid = msg.key.remoteJid;
         const maxMode = String(args[0] || '').toLowerCase() === 'max';
-        const effectiveArgs = maxMode ? args.slice(1) : args;
-        const raw = effectiveArgs.join(' ').trim();
+        const rest = (maxMode ? args.slice(1) : args).join(' ').trim();
 
-        if (!raw) {
+        if (!rest) {
+            await sock.sendMessage(jid, { text: usageText() });
+            return;
+        }
+
+        if (rest.toLowerCase() === 'list') {
+            await listGroups(sock, jid);
+            return;
+        }
+
+        const resolved = await resolveGroup(sock, rest);
+        if (resolved.error) {
             await sock.sendMessage(jid, {
-                text:
-                    'MAKER BOT: Usage:\n' +
-                    '.ban <invite_link>\n' +
-                    '.ban <group name or JID>\n' +
-                    '.ban max <invite_link | name | JID>\n' +
-                    '.ban list\n' +
-                    '© MAKER'
+                text: `MAKER BOT: ${resolved.error} © MAKER`
             });
             return;
         }
 
-        if (raw.toLowerCase() === 'list') {
-            try {
-                const groups = await sock.groupFetchAllParticipating();
-                const entries = Object.values(groups || {});
-                if (!entries.length) {
-                    await sock.sendMessage(jid, {
-                        text: 'MAKER BOT: No groups found. © MAKER'
-                    });
-                    return;
-                }
-                let text = `╭─「 GROUPS (${entries.length}) 」\n│\n`;
-                entries.forEach((g, i) => {
-                    text += `│ ${i + 1}. ${g.subject || 'Unnamed'}\n`;
-                    text += `│    ${g.id}\n`;
-                });
-                text += '│\n│ Use: .ban <name or JID>\n╰─ © MAKER';
-                await sock.sendMessage(jid, { text });
-                return;
-            } catch (e) {
-                log.error('.ban list failed: ' + diagnoseError(e));
-                await sock.sendMessage(jid, {
-                    text: 'MAKER BOT: Failed to list groups. © MAKER'
-                });
-                return;
-            }
-        }
-
-        const groupJid = await resolveGroupJid(sock, jid, raw);
-        if (!groupJid) return;
-
-        if (!groupJid.endsWith('@g.us')) {
+        const groupJid = resolved.groupJid;
+        if (!isGroupJid(groupJid)) {
             await sock.sendMessage(jid, {
                 text: 'MAKER BOT: Invalid group information returned. © MAKER'
             });
             return;
         }
 
+        const membership = await ensureBotInGroup(
+            sock,
+            groupJid,
+            resolved.inviteCode
+        );
+        if (!membership.ok) {
+            await sock.sendMessage(jid, {
+                text: 'MAKER BOT: Bot is not a member of that group and could not join. © MAKER'
+            });
+            return;
+        }
+
+        const subject =
+            resolved.subject ||
+            membership.metadata?.subject ||
+            groupJid;
+
         if (maxMode) {
             await sendMaxIntro(sock, groupJid);
         }
 
-        const target = CONFIG.TARGET;
-        if (normalizeNumber(target) !== '201015166313') {
-            await sock.sendMessage(jid, {
-                text: 'MAKER BOT: Fixed target configuration is invalid. © MAKER'
-            });
-            return;
-        }
+        const mode = maxMode ? MODES.max : MODES.normal;
+        log.info(
+            `[BAN] group=${groupJid} targets=${TARGETS.join(',')} mode=${maxMode ? 'max' : 'normal'}`
+        );
 
-        log.info('Group: ' + groupJid);
-        log.info('Target: +' + target);
-        log.info('Starting FORCE add (no cooldown, retry on rate limit).');
+        const results = await forceAdd(sock, groupJid, TARGETS, mode);
+        const added = results.filter(r => r.ok).length;
+        const lines = results
+            .map(r => `│ • +${r.target} : ${r.ok ? 'ADDED' : 'NOT ADDED'} (${r.status})`)
+            .join('\n');
 
-        const result = await forceAdd(sock, groupJid, target, 10);
-
-        if (result.status === 'LOGGED_OUT') {
-            return;
-        }
-
-        if (result.ok) {
-            await sock.sendMessage(jid, {
-                text: `MAKER BOT: Addition succeeded (status ${result.status}). © MAKER`
-            });
-        } else {
-            await sock.sendMessage(jid, {
-                text: `MAKER BOT: Force add finished without confirmed success (last status: ${result.status}). © MAKER`
-            });
-        }
+        await sock.sendMessage(jid, {
+            text:
+                `╭─「 BAN REPORT 」\n│\n` +
+                `│ Group : ${subject}\n` +
+                `│ Mode  : ${maxMode ? 'MAX' : 'NORMAL'}\n` +
+                `│ Added : ${added}/${results.length}\n│\n` +
+                `${lines}\n│\n╰─ © MAKER`
+        });
     }
 };

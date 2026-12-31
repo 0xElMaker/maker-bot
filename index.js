@@ -247,8 +247,7 @@ async function startBot() {
             if (connection === 'open') {
                 starting = false;
                 connectedScreen({
-                    name: CONFIG.NAME,
-                    target: CONFIG.TARGET
+                    name: CONFIG.NAME
                 });
 
                 (async () => {

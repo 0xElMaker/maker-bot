@@ -47,14 +47,19 @@ export function isOwner(msg, ownerNumber) {
 }
 
 export function extractInviteCode(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+
     try {
-        const url = new URL(input.trim());
-        if (url.hostname.toLowerCase() !== 'chat.whatsapp.com') return null;
-        const code = url.pathname.split('/').filter(Boolean)[0];
-        return code || null;
-    } catch {
-        return null;
-    }
+        const url = new URL(raw.includes('://') ? raw : `https://${raw}`);
+        if (url.hostname.toLowerCase().endsWith('chat.whatsapp.com')) {
+            const code = url.pathname.split('/').filter(Boolean)[0];
+            if (code) return code;
+        }
+    } catch {}
+
+    if (/^[A-Za-z0-9]{16,25}$/.test(raw)) return raw;
+    return null;
 }
 
 export function getMentions(message) {

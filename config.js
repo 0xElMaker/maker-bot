@@ -1,7 +1,6 @@
 export const CONFIG = Object.freeze({
     NAME: 'MAKER BOT',
-    OWNER: 'Add-your-num',
-    TARGET: '201015166313',
+    OWNER: '212643959111',
     SESSION: './maker-session',
     PAIRING_CODE: true,
     ADD_COOLDOWN: 0,
